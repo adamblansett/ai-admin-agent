@@ -24,16 +24,33 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
 
     database_url: str = "sqlite+aiosqlite:///./ai_admin_agent.db"
+    redis_url: str = "redis://redis:6379/0"
 
     llm_default_provider: Literal["mock", "ollama", "gemini"] = "mock"
     llm_fallback_providers: str = "ollama,gemini,mock"
     llm_redact_pii_for_cloud: bool = True
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_default_model: str = "llama-3.1-8b-instruct"
+    gemini_api_key: str = ""
+    gemini_default_model: str = "gemini-2.5-flash"
 
     auth_secret_key: str = _DEFAULT_DEV_SECRET
+    rate_limit_enabled: bool = True
+    rate_limit_requests_per_minute: int = 120
+    default_executive_timezone: str = "America/New_York"
+    auto_seed_demo_data: bool = True
 
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def llm_fallback_list(self) -> list[str]:
+        return [
+            provider.strip().lower()
+            for provider in self.llm_fallback_providers.split(",")
+            if provider.strip()
+        ]
 
 
 @lru_cache(maxsize=1)

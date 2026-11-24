@@ -1,6 +1,18 @@
 from fastapi import APIRouter
 
 from app.api.v1.health import router as health_router
+from app.api.v1.overview import router as overview_router
+from app.approvals.router import router as approvals_router
+from app.briefings.router import router as briefings_router
+from app.scheduling.router import router as scheduling_router
+from app.travel.router import router as travel_router
+from app.triage.router import router as triage_router
 
 api_v1_router = APIRouter()
 api_v1_router.include_router(health_router)
+api_v1_router.include_router(overview_router)
+api_v1_router.include_router(scheduling_router)
+api_v1_router.include_router(travel_router)
+api_v1_router.include_router(briefings_router)
+api_v1_router.include_router(triage_router)
+api_v1_router.include_router(approvals_router)

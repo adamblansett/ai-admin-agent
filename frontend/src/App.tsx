@@ -1,29 +1,40 @@
-import { useEffect, useState } from 'react';
-import { Activity, Cpu, ShieldCheck } from 'lucide-react';
-
-interface HealthStatus {
-  status: string;
-  service: string;
-  app_name: string;
-  version: string;
-  environment: string;
-  llm_provider: string;
-}
-
-const PLANNED_CAPABILITIES = [
-  { title: 'Executive Scheduling', summary: 'Time-zone aware calendar conflict resolution and priority block protection.' },
-  { title: 'Travel Logistics', summary: 'Itinerary assembly, policy-compliant fare comparison, and disruption contingency plans.' },
-  { title: 'Meeting Briefings', summary: 'Pre-meeting dossiers combining attendee history, open action items, and shared docs.' },
-  { title: 'Correspondence Triage', summary: 'Inbox classification, SLA follow-up reminders, and human-reviewed reply drafts.' },
-];
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  CalendarClock,
+  FileCheck2,
+  FileText,
+  Inbox,
+  LayoutDashboard,
+  Plane,
+  ShieldCheck,
+} from 'lucide-react';
+import { apiGet, type HealthStatus, type OverviewMetrics } from './api/client';
+import ApprovalsPanel from './components/ApprovalsPanel';
+import BriefingsPanel from './components/BriefingsPanel';
+import OverviewPanel, { type WorkspaceTab } from './components/OverviewPanel';
+import SchedulingPanel from './components/SchedulingPanel';
+import TravelPanel from './components/TravelPanel';
+import TriagePanel from './components/TriagePanel';
 
 export default function App() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [overview, setOverview] = useState<OverviewMetrics | null>(null);
   const [offline, setOffline] = useState(false);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
+
+  const refreshOverview = useCallback(async () => {
+    try {
+      const metrics = await apiGet<OverviewMetrics>('/api/v1/overview');
+      setOverview(metrics);
+    } catch {
+      // Keep prior overview state if transient fetch fails
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    async function checkHealth() {
+    async function bootstrap() {
       try {
         const response = await fetch('/api/v1/health');
         if (!response.ok) {
@@ -35,83 +46,143 @@ export default function App() {
           setHealth(payload);
           setOffline(false);
         }
+        try {
+          const metrics = await apiGet<OverviewMetrics>('/api/v1/overview');
+          if (!cancelled) {
+            setOverview(metrics);
+          }
+        } catch {
+          // Overview may be unavailable in minimal mock environments
+        }
       } catch {
         if (!cancelled) setOffline(true);
       }
     }
-    void checkHealth();
+    void bootstrap();
     return () => {
       cancelled = true;
     };
   }, []);
 
+  const tabs: Array<{
+    id: WorkspaceTab;
+    label: string;
+    icon: typeof LayoutDashboard;
+    badge?: number;
+  }> = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'scheduling', label: 'Scheduling', icon: CalendarClock },
+    { id: 'travel', label: 'Travel', icon: Plane },
+    { id: 'briefings', label: 'Briefings', icon: FileText },
+    { id: 'triage', label: 'Triage', icon: Inbox },
+    {
+      id: 'approvals',
+      label: 'Approvals & Audit',
+      icon: FileCheck2,
+      badge: overview?.pending_approvals_count,
+    },
+  ];
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-6 py-5">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-5">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-              Phase 2 — Administrative, Quality & Specialized Additions
+              Autonomous AI Operations Workspace
             </p>
-            <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">AI Administrative Agent</h1>
-            <p className="mt-1 text-sm text-slate-600">Open-source, self-hosted AI administrative agent platform for executive scheduling, travel logistics, meeting briefing preparation, and correspondence triage.</p>
+            <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
+              AI Administrative Agent
+            </h1>
+            <p className="mt-1 text-sm text-slate-600">
+              Open-source, self-hosted AI administrative agent platform for executive scheduling,
+              travel logistics, meeting briefing preparation, and correspondence triage.
+            </p>
           </div>
-          <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-medium">
-            <Activity
-              className={`h-3.5 w-3.5 ${
-                health?.status === 'ok'
-                  ? 'text-emerald-600'
+          <div className="flex flex-wrap items-center gap-2">
+            {health?.pii_redaction_enabled && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Cloud PII Redaction Active
+              </span>
+            )}
+            <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-medium">
+              <Activity
+                className={`h-3.5 w-3.5 ${
+                  health?.status === 'ok'
+                    ? 'text-emerald-600'
+                    : offline
+                    ? 'text-amber-600'
+                    : 'text-slate-400'
+                }`}
+              />
+              <span>
+                {health?.status === 'ok'
+                  ? `API Healthy (${health.llm_provider})`
                   : offline
-                  ? 'text-amber-600'
-                  : 'text-slate-400'
-              }`}
-            />
-            <span>
-              {health?.status === 'ok'
-                ? `API Healthy (${health.llm_provider})`
-                : offline
-                ? 'Offline Starter Preview'
-                : 'Checking API...'}
-            </span>
+                  ? 'Offline Starter Preview'
+                  : 'Checking API...'}
+              </span>
+            </div>
           </div>
         </div>
+
+        <nav
+          aria-label="Workspace Sections"
+          className="mx-auto flex max-w-6xl gap-1 overflow-x-auto px-6"
+        >
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-xs font-semibold transition ${
+                  active
+                    ? 'border-indigo-600 text-indigo-600'
+                    : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{tab.label}</span>
+                {tab.badge !== undefined && tab.badge > 0 && (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
       </header>
 
-      <main className="mx-auto max-w-5xl space-y-6 px-6 py-8">
-        <section className="grid gap-4 sm:grid-cols-2">
-          {PLANNED_CAPABILITIES.map((item) => (
-            <article
-              key={item.title}
-              className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
-            >
-              <h2 className="text-sm font-semibold text-slate-900">{item.title}</h2>
-              <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{item.summary}</p>
-            </article>
-          ))}
-        </section>
-
-        <section className="grid gap-4 sm:grid-cols-2">
-          <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-5">
-            <Cpu className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">Local-First LLM Routing</h3>
-              <p className="mt-1 text-xs text-slate-600">
-                Supports offline deterministic mock execution, local Ollama inference, and guarded
-                cloud fallback.
-              </p>
-            </div>
-          </div>
-          <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-5">
-            <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">Production Security Baseline</h3>
-              <p className="mt-1 text-xs text-slate-600">
-                Ships with fail-fast production secret validation, ASGI security headers, and
-                human-in-the-loop review boundaries.
-              </p>
-            </div>
-          </div>
-        </section>
+      <main className="mx-auto max-w-6xl px-6 py-8">
+        {activeTab === 'overview' && (
+          <OverviewPanel
+            overview={overview}
+            offline={offline}
+            onNavigate={(tab) => setActiveTab(tab)}
+          />
+        )}
+        {activeTab === 'scheduling' && (
+          <SchedulingPanel onRefreshOverview={() => void refreshOverview()} />
+        )}
+        {activeTab === 'travel' && (
+          <TravelPanel onRefreshOverview={() => void refreshOverview()} />
+        )}
+        {activeTab === 'briefings' && (
+          <BriefingsPanel onRefreshOverview={() => void refreshOverview()} />
+        )}
+        {activeTab === 'triage' && (
+          <TriagePanel onRefreshOverview={() => void refreshOverview()} />
+        )}
+        {activeTab === 'approvals' && (
+          <ApprovalsPanel onRefreshOverview={() => void refreshOverview()} />
+        )}
       </main>
     </div>
   );
