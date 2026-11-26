@@ -9,6 +9,35 @@ export interface HealthStatus {
   pii_redaction_enabled?: boolean;
 }
 
+export interface UserAccount {
+  id: string;
+  name: string;
+  email: string;
+  role: 'executive' | 'chief_of_staff' | 'assistant' | 'admin' | string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface TokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_in_seconds: number;
+  user: UserAccount;
+}
+
+export interface DemoAccountHint {
+  name: string;
+  email: string;
+  role: string;
+}
+
+export interface DemoAuthInfo {
+  auth_required: boolean;
+  demo_accounts_enabled: boolean;
+  demo_passcode?: string | null;
+  demo_accounts: DemoAccountHint[];
+}
+
 export interface OverviewMetrics {
   executive_name: string;
   executive_timezone: string;
@@ -285,6 +314,61 @@ export interface AuditChainVerification {
   reason: string | null;
 }
 
+export interface BackgroundJobRun {
+  id: string;
+  job_name: string;
+  status: string;
+  trigger: string;
+  triggered_by: string;
+  summary: string;
+  metrics_json: Record<string, unknown>;
+  started_at: string;
+  completed_at: string | null;
+  created_at: string;
+}
+
+export interface IntegrationChannelStatus {
+  channel: string;
+  provider: string;
+  configured: boolean;
+  live_mode: boolean;
+}
+
+const TOKEN_STORAGE_KEY = 'ai_admin_auth_token';
+let memoryToken: string | null = null;
+
+export function getAuthToken(): string | null {
+  if (memoryToken) return memoryToken;
+  try {
+    const stored = window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    if (stored) {
+      memoryToken = stored;
+      return stored;
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return null;
+}
+
+export function setAuthToken(token: string): void {
+  memoryToken = token;
+  try {
+    window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearAuthToken(): void {
+  memoryToken = null;
+  try {
+    window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 async function parseErrorDetail(response: Response): Promise<string> {
   try {
     const data = (await response.json()) as { detail?: unknown };
@@ -307,7 +391,12 @@ async function parseErrorDetail(response: Response): Promise<string> {
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init);
+  const headers = new Headers(init?.headers);
+  const token = getAuthToken();
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const response = await fetch(url, { ...init, headers });
   if (!response.ok) {
     throw new Error(await parseErrorDetail(response));
   }
@@ -319,6 +408,19 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function apiGet<T>(path: string): Promise<T> {
   return requestJson<T>(path);
+}
+
+export async function apiGetText(path: string): Promise<string> {
+  const headers = new Headers();
+  const token = getAuthToken();
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const response = await fetch(path, { headers });
+  if (!response.ok) {
+    throw new Error(await parseErrorDetail(response));
+  }
+  return response.text();
 }
 
 export function apiPost<T>(path: string, body?: unknown): Promise<T> {

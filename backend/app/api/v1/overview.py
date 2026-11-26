@@ -4,6 +4,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.approvals.service import verify_audit_chain
+from app.auth.dependencies import AuthenticatedUser, get_current_user
 from app.core.config import Settings, get_settings
 from app.db.models import (
     ApprovalRequest,
@@ -42,6 +43,7 @@ class OverviewResponse(BaseModel):
 
 @router.get("", response_model=OverviewResponse)
 async def get_executive_overview(
+    _current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_settings),
 ) -> OverviewResponse:

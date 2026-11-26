@@ -6,13 +6,18 @@ import {
   type ApprovalRequest,
   type AuditChainVerification,
   type AuditEvent,
+  type UserAccount,
 } from '../api/client';
 
 interface ApprovalsPanelProps {
+  currentUser: UserAccount;
   onRefreshOverview: () => void;
 }
 
-export default function ApprovalsPanel({ onRefreshOverview }: ApprovalsPanelProps) {
+export default function ApprovalsPanel({
+  currentUser,
+  onRefreshOverview,
+}: ApprovalsPanelProps) {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [verification, setVerification] = useState<AuditChainVerification | null>(null);
@@ -22,6 +27,10 @@ export default function ApprovalsPanel({ onRefreshOverview }: ApprovalsPanelProp
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const canReview = ['executive', 'chief_of_staff', 'admin'].includes(
+    currentUser.role.toLowerCase()
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -56,7 +65,6 @@ export default function ApprovalsPanel({ onRefreshOverview }: ApprovalsPanelProp
         `/api/v1/approvals/${approvalId}/decision`,
         {
           decision,
-          reviewed_by: 'Maya Lin',
           review_note: reviewNotes[approvalId] || '',
         }
       );
@@ -101,6 +109,13 @@ export default function ApprovalsPanel({ onRefreshOverview }: ApprovalsPanelProp
       {notice && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800">
           {notice}
+        </div>
+      )}
+
+      {!canReview && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+          Read-only RBAC mode: your role (&lsquo;{currentUser.role}&rsquo;) cannot approve or
+          reject queued actions. Sign in as Executive or Chief of Staff to sign off.
         </div>
       )}
 
@@ -177,24 +192,27 @@ export default function ApprovalsPanel({ onRefreshOverview }: ApprovalsPanelProp
                         type="text"
                         placeholder="Optional review note..."
                         aria-label={`Review note for ${app.title}`}
+                        disabled={!canReview}
                         value={reviewNotes[app.id] || ''}
                         onChange={(e) =>
                           setReviewNotes((prev) => ({ ...prev, [app.id]: e.target.value }))
                         }
-                        className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:opacity-60"
                       />
                       <div className="flex gap-2">
                         <button
                           type="button"
+                          disabled={!canReview}
                           onClick={() => void handleDecision(app.id, 'approve')}
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                         >
                           <Check className="h-3.5 w-3.5" /> Approve &amp; Execute
                         </button>
                         <button
                           type="button"
+                          disabled={!canReview}
                           onClick={() => void handleDecision(app.id, 'reject')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
                         >
                           <X className="h-3.5 w-3.5" /> Reject
                         </button>
@@ -232,6 +250,7 @@ export default function ApprovalsPanel({ onRefreshOverview }: ApprovalsPanelProp
                 className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
               >
                 <option value="">All Domains</option>
+                <option value="auth">auth</option>
                 <option value="scheduling">scheduling</option>
                 <option value="travel">travel</option>
                 <option value="briefings">briefings</option>

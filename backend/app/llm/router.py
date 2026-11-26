@@ -6,6 +6,7 @@ import structlog
 from fastapi import Request
 
 from app.core.config import Settings
+from app.core.observability import MetricsRegistry
 from app.llm.pii import PiiRedactor
 
 logger = structlog.get_logger(__name__)
@@ -257,8 +258,9 @@ class GeminiLLMProvider:
 class LLMRouter:
     """Routes LLM requests through local-first providers with resilient fallback."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, metrics: MetricsRegistry | None = None) -> None:
         self.settings = settings
+        self.metrics = metrics
         self.redactor = PiiRedactor()
         self._providers: dict[str, LLMProvider] = {
             "mock": MockLLMProvider(),
@@ -286,9 +288,13 @@ class LLMRouter:
             try:
                 response = await provider.generate(request)
                 response.fallback_used = idx > 0
+                if self.metrics is not None:
+                    self.metrics.record_llm(provider_name, "success")
                 return response
             except ProviderUnavailableError as exc:
                 last_error = exc
+                if self.metrics is not None:
+                    self.metrics.record_llm(provider_name, "unavailable")
                 logger.warning(
                     "llm_provider_fallback",
                     failed_provider=provider_name,

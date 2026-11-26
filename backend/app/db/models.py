@@ -160,6 +160,7 @@ class ContextDocument(TimestampMixin, Base):
     attendee_emails_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     tags_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding_json: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
 
 
 class MeetingBriefing(TimestampMixin, Base):
@@ -227,3 +228,32 @@ class InboxMessage(TimestampMixin, Base):
     llm_provider_used: Mapped[str | None] = mapped_column(String(32), nullable=True)
     pii_redacted: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     approval_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class UserAccount(TimestampMixin, Base):
+    """Authenticated workspace operator with RBAC role assignment."""
+
+    __tablename__ = "user_accounts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), default="assistant", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class BackgroundJobRun(TimestampMixin, Base):
+    """Execution record for scheduled and manual automation sweeps."""
+
+    __tablename__ = "background_job_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    job_name: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="completed", nullable=False)
+    trigger: Mapped[str] = mapped_column(String(24), default="manual", nullable=False)
+    triggered_by: Mapped[str] = mapped_column(String(120), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    metrics_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)

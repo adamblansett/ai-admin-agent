@@ -53,6 +53,7 @@ async def get_or_create_executive_profile(db: AsyncSession) -> ExecutiveProfile:
 async def update_executive_profile(
     db: AsyncSession,
     payload: ExecutiveProfileUpdate,
+    actor: str = "executive",
     request_id: str | None = None,
 ) -> ExecutiveProfile:
     """Update executive working hours, timezone, buffer, or protected blocks."""
@@ -83,7 +84,7 @@ async def update_executive_profile(
         event_type="scheduling.profile_updated",
         domain="scheduling",
         entity_id=profile.id,
-        actor="executive",
+        actor=actor,
         request_id=request_id,
         details={"timezone": profile.timezone, "buffer_minutes": profile.buffer_minutes},
     )
@@ -101,6 +102,7 @@ async def list_calendar_events(db: AsyncSession) -> list[CalendarEvent]:
 async def create_calendar_event(
     db: AsyncSession,
     payload: CalendarEventCreate,
+    actor: str = "ai-admin-agent",
     request_id: str | None = None,
 ) -> CalendarEvent:
     """Create a calendar event, enforcing protected blocks and HITL external invites."""
@@ -175,6 +177,7 @@ async def create_calendar_event(
                 "attendees": event.attendees_json,
             },
             risk_level="medium",
+            requested_by=actor,
             request_id=request_id,
         )
         event.approval_id = approval.id
@@ -184,7 +187,7 @@ async def create_calendar_event(
         event_type="scheduling.event_created",
         domain="scheduling",
         entity_id=event.id,
-        actor="ai-admin-agent",
+        actor=actor,
         request_id=request_id,
         details={
             "title": event.title,
@@ -200,6 +203,7 @@ async def create_calendar_event(
 async def delete_calendar_event(
     db: AsyncSession,
     event_id: str,
+    actor: str = "executive",
     request_id: str | None = None,
 ) -> None:
     """Delete a calendar event and emit an audit trail entry."""
@@ -216,7 +220,7 @@ async def delete_calendar_event(
         event_type="scheduling.event_deleted",
         domain="scheduling",
         entity_id=event_id,
-        actor="executive",
+        actor=actor,
         request_id=request_id,
         details={"title": title},
     )

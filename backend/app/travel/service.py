@@ -47,6 +47,7 @@ async def get_or_create_travel_policy(db: AsyncSession) -> TravelPolicy:
 async def update_travel_policy(
     db: AsyncSession,
     payload: TravelPolicyUpdate,
+    actor: str = "executive",
     request_id: str | None = None,
 ) -> TravelPolicy:
     """Update corporate travel policy thresholds and preferred carriers."""
@@ -75,7 +76,7 @@ async def update_travel_policy(
         event_type="travel.policy_updated",
         domain="travel",
         entity_id=policy.id,
-        actor="executive",
+        actor=actor,
         request_id=request_id,
         details={
             "max_flight_usd": policy.max_flight_usd,
@@ -88,7 +89,7 @@ async def update_travel_policy(
 
 
 async def list_itineraries(db: AsyncSession) -> list[TravelItinerary]:
-    """List travel itineraries ordered by departure date."""
+    """List travel itineraries ordered by creation date."""
     stmt = select(TravelItinerary).order_by(desc(TravelItinerary.created_at))
     return list((await db.scalars(stmt)).all())
 
@@ -96,6 +97,7 @@ async def list_itineraries(db: AsyncSession) -> list[TravelItinerary]:
 async def create_itinerary(
     db: AsyncSession,
     payload: TravelItineraryCreate,
+    actor: str = "ai-admin-agent",
     request_id: str | None = None,
 ) -> TravelItinerary:
     """Assemble a new itinerary and run policy compliance evaluation."""
@@ -133,7 +135,7 @@ async def create_itinerary(
         event_type="travel.itinerary_created",
         domain="travel",
         entity_id=itinerary.id,
-        actor="ai-admin-agent",
+        actor=actor,
         request_id=request_id,
         details={
             "trip_title": itinerary.trip_title,
@@ -149,6 +151,7 @@ async def create_itinerary(
 async def submit_itinerary_for_approval(
     db: AsyncSession,
     itinerary_id: str,
+    requested_by: str = "ai-admin-agent",
     request_id: str | None = None,
 ) -> TravelItinerary:
     """Queue a travel itinerary booking for human-in-the-loop approval."""
@@ -199,6 +202,7 @@ async def submit_itinerary_for_approval(
             "policy_violations": itinerary.policy_violations_json,
         },
         risk_level=risk_level,
+        requested_by=requested_by,
         request_id=request_id,
     )
 
@@ -214,6 +218,7 @@ async def report_itinerary_disruption(
     llm_router: LLMRouter,
     itinerary_id: str,
     payload: DisruptionReportRequest,
+    actor: str = "ai-admin-agent",
     request_id: str | None = None,
 ) -> TravelItinerary:
     """Attach a live disruption alert and synthesize updated contingency options."""
@@ -267,7 +272,7 @@ async def report_itinerary_disruption(
         event_type="travel.disruption_reported",
         domain="travel",
         entity_id=itinerary.id,
-        actor="ai-admin-agent",
+        actor=actor,
         request_id=request_id,
         details={
             "severity": payload.severity,

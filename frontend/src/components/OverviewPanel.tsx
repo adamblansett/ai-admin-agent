@@ -11,7 +11,14 @@ import {
 } from 'lucide-react';
 import type { OverviewMetrics } from '../api/client';
 
-export type WorkspaceTab = 'overview' | 'scheduling' | 'travel' | 'briefings' | 'triage' | 'approvals';
+export type WorkspaceTab =
+  | 'overview'
+  | 'scheduling'
+  | 'travel'
+  | 'briefings'
+  | 'triage'
+  | 'operations'
+  | 'approvals';
 
 interface OverviewPanelProps {
   overview: OverviewMetrics | null;

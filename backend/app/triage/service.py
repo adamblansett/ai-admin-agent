@@ -53,6 +53,7 @@ async def list_messages(
 async def ingest_message(
     db: AsyncSession,
     payload: InboxMessageCreate,
+    actor: str = "ai-admin-agent",
     request_id: str | None = None,
 ) -> InboxMessage:
     """Ingest an inbound email, classify priority/SLA, and persist without replying."""
@@ -87,7 +88,7 @@ async def ingest_message(
         event_type="triage.message_ingested",
         domain="triage",
         entity_id=msg.id,
-        actor="ai-admin-agent",
+        actor=actor,
         request_id=request_id,
         details={
             "category": msg.category,
@@ -105,6 +106,7 @@ async def generate_draft_reply(
     llm_router: LLMRouter,
     message_id: str,
     payload: DraftReplyRequest,
+    actor: str = "ai-admin-agent",
     request_id: str | None = None,
 ) -> InboxMessage:
     """Generate a guarded AI reply draft; never auto-sends external email."""
@@ -165,7 +167,7 @@ async def generate_draft_reply(
         event_type="triage.draft_generated",
         domain="triage",
         entity_id=msg.id,
-        actor="ai-admin-agent",
+        actor=actor,
         request_id=request_id,
         details={
             "llm_provider": llm_resp.provider,
@@ -182,6 +184,7 @@ async def request_send_approval(
     db: AsyncSession,
     message_id: str,
     payload: RequestSendApprovalPayload,
+    requested_by: str = "ai-admin-agent",
     request_id: str | None = None,
 ) -> InboxMessage:
     """Queue a drafted email reply into the HITL approval gate before dispatch."""
@@ -233,6 +236,7 @@ async def request_send_approval(
             "draft_reply": msg.draft_reply,
         },
         risk_level=risk_level,
+        requested_by=requested_by,
         request_id=request_id,
     )
     msg.draft_subject = subject_line
@@ -247,6 +251,7 @@ async def request_send_approval(
 async def archive_message(
     db: AsyncSession,
     message_id: str,
+    actor: str = "executive",
     request_id: str | None = None,
 ) -> InboxMessage:
     """Archive an inbox message and clear active SLA alerts."""
@@ -263,7 +268,7 @@ async def archive_message(
         event_type="triage.message_archived",
         domain="triage",
         entity_id=msg.id,
-        actor="executive",
+        actor=actor,
         request_id=request_id,
         details={"subject": msg.subject},
     )

@@ -4,6 +4,9 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.security import hash_password
+from app.briefings.embeddings import EmbeddingService
+from app.core.config import Settings
 from app.core.time_utils import utc_now, validate_iana_timezone
 from app.db.base import new_uuid
 from app.db.models import (
@@ -15,6 +18,7 @@ from app.db.models import (
     MeetingBriefing,
     TravelItinerary,
     TravelPolicy,
+    UserAccount,
 )
 
 
@@ -29,16 +33,58 @@ def _next_weekday_utc(days_ahead: int, hour: int, minute: int, tz: ZoneInfo) -> 
     return candidate.astimezone(ZoneInfo("UTC"))
 
 
-async def seed_demo_data(session: AsyncSession, default_timezone: str = "America/New_York") -> None:
+async def _seed_demo_users(session: AsyncSession, settings: Settings) -> None:
+    if settings.app_env.strip().lower() == "production":
+        return
+    existing_user = await session.scalar(select(UserAccount.id).limit(1))
+    if existing_user is not None:
+        return
+
+    pw_hash = hash_password(settings.demo_seed_password)
+    demo_users = [
+        UserAccount(
+            id=new_uuid(),
+            name="Maya Lin",
+            email="maya.lin@acme-exec.example",
+            password_hash=pw_hash,
+            role="executive",
+            is_active=True,
+        ),
+        UserAccount(
+            id=new_uuid(),
+            name="Elena Reyes",
+            email="elena.cos@acme-exec.example",
+            password_hash=pw_hash,
+            role="chief_of_staff",
+            is_active=True,
+        ),
+        UserAccount(
+            id=new_uuid(),
+            name="Alex Rivera",
+            email="alex.assistant@acme-exec.example",
+            password_hash=pw_hash,
+            role="assistant",
+            is_active=True,
+        ),
+    ]
+    for user in demo_users:
+        session.add(user)
+
+
+async def seed_demo_data(session: AsyncSession, settings: Settings) -> None:
     """Populate realistic interconnected demo records if the database is empty."""
+    await _seed_demo_users(session, settings)
+
     existing_profile = await session.scalar(select(ExecutiveProfile.id).limit(1))
     if existing_profile is not None:
+        await session.commit()
         return
 
     from app.approvals.service import record_audit_event
 
-    tz = validate_iana_timezone(default_timezone)
+    tz = validate_iana_timezone(settings.default_executive_timezone)
     now = utc_now()
+    embedding_svc = EmbeddingService(settings)
 
     exec_id = new_uuid()
     profile = ExecutiveProfile(
@@ -62,7 +108,6 @@ async def seed_demo_data(session: AsyncSession, default_timezone: str = "America
     )
     session.add(profile)
 
-    # Pick upcoming Tuesday/Thursday or next weekdays for clear demo conflicts
     base_day1 = _next_weekday_utc(1, 10, 0, tz)
     base_day2 = _next_weekday_utc(2, 13, 0, tz)
     base_day3 = _next_weekday_utc(3, 9, 30, tz)
@@ -73,14 +118,15 @@ async def seed_demo_data(session: AsyncSession, default_timezone: str = "America
     evt_london_conflict_id = new_uuid()
     evt_renewal_id = new_uuid()
 
+    local_day1_focus = base_day1.astimezone(tz).replace(hour=8, minute=30, second=0, microsecond=0)
     events = [
         CalendarEvent(
             id=evt_focus_id,
             executive_id=exec_id,
             title="Executive Strategy Deep Work",
             description="Protected focus window for Q4 board narrative review.",
-            start_utc=base_day1.replace(hour=14, minute=0),  # 9am ET if UTC-5, adjusted below
-            end_utc=base_day1.replace(hour=16, minute=0),
+            start_utc=local_day1_focus.astimezone(ZoneInfo("UTC")),
+            end_utc=(local_day1_focus + timedelta(minutes=75)).astimezone(ZoneInfo("UTC")),
             organizer_timezone=tz.key,
             attendees_json=[],
             location="Private Office / Focus Mode",
@@ -179,15 +225,9 @@ async def seed_demo_data(session: AsyncSession, default_timezone: str = "America
             external_invite_sent=True,
         ),
     ]
-    # Normalize evt_focus_id to local 08:30-10:00 on day1 so it stands cleanly on its own
-    local_day1_focus = base_day1.astimezone(tz).replace(hour=8, minute=30, second=0, microsecond=0)
-    events[0].start_utc = local_day1_focus.astimezone(ZoneInfo("UTC"))
-    events[0].end_utc = (local_day1_focus + timedelta(minutes=75)).astimezone(ZoneInfo("UTC"))
-
     for evt in events:
         session.add(evt)
 
-    # Travel Policy & Itineraries
     policy = TravelPolicy(
         id=new_uuid(),
         name="Executive Global Travel Standard 2026",
@@ -330,7 +370,6 @@ async def seed_demo_data(session: AsyncSession, default_timezone: str = "America
     session.add(itin_lhr)
     session.add(itin_sfo)
 
-    # Context Documents & Pre-synthesized Meeting Briefing
     doc_board_memo = ContextDocument(
         id=new_uuid(),
         title="Q4 Board Audit & Risk Committee Memo",
@@ -412,6 +451,8 @@ async def seed_demo_data(session: AsyncSession, default_timezone: str = "America
         ),
     )
     for doc in [doc_board_memo, doc_elena_bio, doc_action_tracker, doc_meridian, doc_tokyo]:
+        combined = f"{doc.title} {' '.join(doc.tags_json)} {doc.content}"
+        doc.embedding_json = await embedding_svc.embed_text(combined)
         session.add(doc)
 
     briefing_id = new_uuid()
@@ -490,7 +531,6 @@ async def seed_demo_data(session: AsyncSession, default_timezone: str = "America
     )
     session.add(seeded_briefing)
 
-    # Correspondence Triage Messages + 1 Pending Approval
     msg_escalation_id = new_uuid()
     approval_reply_id = new_uuid()
     draft_subject = "Re: URGENT: Meridian Enterprise Security Attestation & Renewal"

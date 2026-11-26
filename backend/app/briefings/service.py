@@ -1,14 +1,21 @@
 from datetime import datetime
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.approvals.service import create_approval_request, record_audit_event
+from app.briefings.embeddings import EmbeddingService
 from app.briefings.schemas import BriefingGenerateRequest, ContextDocumentCreate
 from app.briefings.synthesizer import retrieve_relevant_documents, synthesize_briefing
 from app.db.models import CalendarEvent, ContextDocument, MeetingBriefing
 from app.llm.router import LLMRouter
+
+
+def get_embedding_service(request: Request) -> EmbeddingService:
+    """FastAPI dependency returning the app-scoped EmbeddingService."""
+    service: EmbeddingService = request.app.state.embedding_service
+    return service
 
 
 async def list_context_documents(db: AsyncSession) -> list[ContextDocument]:
@@ -20,9 +27,18 @@ async def list_context_documents(db: AsyncSession) -> list[ContextDocument]:
 async def create_context_document(
     db: AsyncSession,
     payload: ContextDocumentCreate,
+    embedding_service: EmbeddingService | None = None,
+    actor: str = "executive",
     request_id: str | None = None,
 ) -> ContextDocument:
-    """Persist a context document for future meeting briefing retrieval."""
+    """Persist a context document and compute its dense vector embedding."""
+    tags = [tag.strip().lower() for tag in payload.tags if tag.strip()]
+    vector: list[float] | None = None
+    if embedding_service is not None:
+        vector = await embedding_service.embed_text(
+            f"{payload.title} {' '.join(tags)} {payload.content}"
+        )
+
     doc = ContextDocument(
         title=payload.title,
         doc_type=payload.doc_type,
@@ -31,8 +47,9 @@ async def create_context_document(
         attendee_emails_json=[
             email.strip().lower() for email in payload.attendee_emails if email.strip()
         ],
-        tags_json=[tag.strip().lower() for tag in payload.tags if tag.strip()],
+        tags_json=tags,
         content=payload.content,
+        embedding_json=vector,
     )
     db.add(doc)
     await db.flush()
@@ -42,9 +59,13 @@ async def create_context_document(
         event_type="briefings.document_ingested",
         domain="briefings",
         entity_id=doc.id,
-        actor="executive",
+        actor=actor,
         request_id=request_id,
-        details={"title": doc.title, "source_uri": doc.source_uri},
+        details={
+            "title": doc.title,
+            "source_uri": doc.source_uri,
+            "vector_indexed": vector is not None,
+        },
     )
     await db.commit()
     await db.refresh(doc)
@@ -72,9 +93,11 @@ async def generate_meeting_briefing(
     db: AsyncSession,
     llm_router: LLMRouter,
     payload: BriefingGenerateRequest,
+    embedding_service: EmbeddingService | None = None,
+    actor: str = "ai-admin-agent",
     request_id: str | None = None,
 ) -> MeetingBriefing:
-    """Synthesize a meeting briefing dossier with citations from shared context docs."""
+    """Synthesize a meeting briefing dossier with hybrid vector/lexical citations."""
     meeting_title = payload.meeting_title or ""
     meeting_time_utc: datetime | None = payload.meeting_time_utc
     attendees: list[dict[str, str]] = [
@@ -109,12 +132,19 @@ async def generate_meeting_briefing(
             ]
             attendee_emails.extend(str(att.get("email", "")) for att in event.attendees_json)
 
+    query_embedding: list[float] | None = None
+    if embedding_service is not None:
+        query_embedding = await embedding_service.embed_text(
+            f"{meeting_title} {' '.join(payload.topic_keywords)} {' '.join(attendee_emails)}"
+        )
+
     docs = await list_context_documents(db)
     scored_docs = retrieve_relevant_documents(
         docs,
         meeting_title=meeting_title,
         attendee_emails=attendee_emails,
         topic_keywords=payload.topic_keywords,
+        query_embedding=query_embedding,
         max_docs=payload.max_citations,
     )
 
@@ -148,12 +178,13 @@ async def generate_meeting_briefing(
         event_type="briefings.dossier_generated",
         domain="briefings",
         entity_id=briefing.id,
-        actor="ai-admin-agent",
+        actor=actor,
         request_id=request_id,
         details={
             "meeting_title": briefing.meeting_title,
             "citations_count": len(briefing.citations_json),
             "llm_provider": briefing.llm_provider_used,
+            "hybrid_vector_enabled": query_embedding is not None,
         },
     )
     await db.commit()
@@ -164,6 +195,7 @@ async def generate_meeting_briefing(
 async def request_briefing_share_approval(
     db: AsyncSession,
     briefing_id: str,
+    requested_by: str = "ai-admin-agent",
     request_id: str | None = None,
 ) -> MeetingBriefing:
     """Queue external distribution of a briefing dossier for HITL approval."""
@@ -190,6 +222,7 @@ async def request_briefing_share_approval(
             "attendees": briefing.attendees_json,
         },
         risk_level="medium",
+        requested_by=requested_by,
         request_id=request_id,
     )
     briefing.approval_id = approval.id

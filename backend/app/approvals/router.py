@@ -9,8 +9,11 @@ from app.approvals.schemas import (
     AuditEventRead,
 )
 from app.approvals.service import review_approval_request, verify_audit_chain
+from app.auth.dependencies import AuthenticatedUser, get_current_user, require_roles
+from app.core.observability import MetricsRegistry
 from app.db.models import ApprovalRequest, AuditEvent
 from app.db.session import get_db_session
+from app.integrations.registry import IntegrationRegistry, get_integrations
 
 router = APIRouter(tags=["approvals", "audit"])
 
@@ -19,6 +22,7 @@ router = APIRouter(tags=["approvals", "audit"])
 async def list_approvals(
     status_filter: str | None = Query(default=None, alias="status"),
     domain: str | None = Query(default=None),
+    _current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ) -> list[ApprovalRequest]:
     """List human-in-the-loop approval requests ordered newest first."""
@@ -33,6 +37,7 @@ async def list_approvals(
 @router.get("/approvals/{approval_id}", response_model=ApprovalRequestRead)
 async def get_approval(
     approval_id: str,
+    _current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ) -> ApprovalRequest:
     """Retrieve a single approval request by ID."""
@@ -50,17 +55,22 @@ async def decide_approval(
     approval_id: str,
     payload: ApprovalDecisionRequest,
     request: Request,
+    reviewer: AuthenticatedUser = Depends(require_roles("executive", "chief_of_staff", "admin")),
     db: AsyncSession = Depends(get_db_session),
+    integrations: IntegrationRegistry = Depends(get_integrations),
 ) -> ApprovalRequest:
-    """Approve and execute, or reject, a pending HITL approval request."""
+    """Approve and execute, or reject, a pending HITL approval (reviewer roles only)."""
     request_id = getattr(request.state, "request_id", None)
+    metrics: MetricsRegistry | None = getattr(request.app.state, "metrics", None)
     return await review_approval_request(
         db,
         approval_id=approval_id,
         decision=payload.decision,
-        reviewed_by=payload.reviewed_by,
+        reviewed_by=reviewer.actor_label,
         review_note=payload.review_note,
         request_id=request_id,
+        integrations=integrations,
+        metrics=metrics,
     )
 
 
@@ -68,6 +78,7 @@ async def decide_approval(
 async def list_audit_events(
     domain: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
+    _current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ) -> list[AuditEvent]:
     """List append-only audit events ordered most recent first."""
@@ -79,6 +90,7 @@ async def list_audit_events(
 
 @router.get("/audit/verify", response_model=AuditChainVerificationRead)
 async def verify_audit_ledger(
+    _current_user: AuthenticatedUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ) -> AuditChainVerificationRead:
     """Verify cryptographic hash-chain integrity across all audit events."""

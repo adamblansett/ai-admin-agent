@@ -13,7 +13,6 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings
 from app.db.base import Base
-from app.db.seed import seed_demo_data
 
 
 class DatabaseManager:
@@ -66,8 +65,10 @@ class DatabaseManager:
                 await conn.run_sync(Base.metadata.create_all)
 
             if self.settings.auto_seed_demo_data:
+                from app.db.seed import seed_demo_data
+
                 async with self.session_factory() as session:
-                    await seed_demo_data(session, self.settings.default_executive_timezone)
+                    await seed_demo_data(session, self.settings)
 
             self._initialized = True
 

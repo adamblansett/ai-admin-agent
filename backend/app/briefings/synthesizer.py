@@ -2,6 +2,7 @@ import re
 from datetime import datetime
 from typing import Any
 
+from app.briefings.embeddings import cosine_similarity
 from app.db.models import ContextDocument
 from app.llm.router import LLMRequest, LLMRouter
 
@@ -68,9 +69,10 @@ def retrieve_relevant_documents(
     meeting_title: str,
     attendee_emails: list[str],
     topic_keywords: list[str],
+    query_embedding: list[float] | None = None,
     max_docs: int = 5,
 ) -> list[tuple[ContextDocument, float, str]]:
-    """Score and rank context documents by attendee, tag, and lexical overlap."""
+    """Score and rank context documents using hybrid dense vector + lexical overlap."""
     query_tokens = _tokenize(meeting_title) | _tokenize(" ".join(topic_keywords))
     normalized_emails = {email.strip().lower() for email in attendee_emails if email.strip()}
 
@@ -87,15 +89,22 @@ def retrieve_relevant_documents(
         title_hits = len(query_tokens & title_tokens)
         body_hits = len(query_tokens & body_tokens)
 
-        raw_score = (
+        lexical_score = (
             (email_matches * 0.45)
             + (tag_matches * 0.25)
             + (title_hits * 0.22)
             + min(0.35, body_hits * 0.08)
         )
-        if raw_score <= 0.0:
+
+        vector_sim = 0.0
+        if query_embedding and doc.embedding_json:
+            vector_sim = max(0.0, cosine_similarity(query_embedding, doc.embedding_json))
+
+        # Require either direct metadata/lexical match or strong semantic similarity
+        if lexical_score <= 0.0 and vector_sim < 0.18:
             continue
 
+        raw_score = lexical_score + (vector_sim * 0.40)
         normalized_score = round(min(0.99, raw_score), 2)
         excerpt = _best_excerpt(doc.content, query_tokens)
         scored.append((doc, normalized_score, excerpt))

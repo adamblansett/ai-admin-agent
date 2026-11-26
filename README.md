@@ -2,24 +2,17 @@
 
 > Open-source, self-hosted AI administrative agent platform for executive scheduling, travel logistics, meeting briefing preparation, and correspondence triage.
 
-**Roadmap Stage:** Phase 2 — Administrative, Quality & Specialized Additions · **Status:** Full-Stack MVP
+**Roadmap Stage:** Phase 2 — Administrative, Quality & Specialized Additions · **Status:** Production-Ready Release Candidate
 
 ## Core Capabilities
 
+- **Authentication & RBAC (`/api/v1/auth/*`):** Scrypt-hashed credentials, HS256 JWT bearer sessions, role-based access control (`executive`, `chief_of_staff`, `assistant`, `admin`), and verified reviewer attribution on HITL decisions.
 - **Executive Scheduling (`/api/v1/scheduling/*`):** Time-zone aware multi-party slot solver across global IANA timezones, conflict/buffer detection, recurring focus-block protection, and HITL gating for external calendar invites.
 - **Travel Logistics (`/api/v1/travel/*`):** Corporate policy compliance checks, airfare quote comparator with savings calculations, live disruption alerts + AI contingency plans, and HITL booking approval.
-- **Meeting Briefings (`/api/v1/briefings/*`):** Pre-meeting dossiers synthesized from indexed memos, attendee bios, and action trackers with source citations, extracted open action items, and risk callouts.
+- **Meeting Briefings (`/api/v1/briefings/*`):** Hybrid vector + lexical context retrieval (`pgvector`-ready), pre-meeting dossiers with source citations, extracted open action items, and risk callouts.
 - **Correspondence Triage (`/api/v1/triage/*`):** Automated priority/category classification (`P0`–`P3`), dynamic SLA breach alerts, and guarded AI draft replies that never send without human approval.
-- **HITL Approvals & Immutable Audit (`/api/v1/approvals/*`, `/api/v1/audit/*`):** Centralized human review queue paired with a SHA-256 hash-chained audit ledger and cryptographic integrity verification (`/api/v1/audit/verify`).
-
-## Architecture & Engineering Standards
-
-- **Backend (`backend/`):** Python 3.12+, FastAPI, SQLAlchemy 2.0 (async) + Alembic migrations (`backend/alembic/`), Pydantic v2, typed settings with production fail-fast validation, pure ASGI security-header and rate-limit middleware, and `/api/v1/health` (`/live`, `/ready`) + `/api/v1/overview` probes.
-- **Frontend (`frontend/`):** React 18, TypeScript (strict), Vite, Tailwind CSS, and Vitest + Testing Library workspace covering `Overview`, `Scheduling`, `Travel`, `Briefings`, `Triage`, and `Approvals & Audit`, served behind unprivileged Nginx in production.
-- **Privacy & AI Guardrails:** Offline deterministic `mock` mode for CI/dev, local-first open-weights Ollama support, and cloud Gemini fallback with automatic `LLM_REDACT_PII_FOR_CLOUD` scrubbing enabled by default.
-- **Containers & CI (`.github/workflows/ci.yml`):** Multi-stage Dockerfiles, PostgreSQL (`pgvector`) + Redis Compose topology, Ruff + Mypy + Pytest checks, TypeScript + Vitest + Vite build, `npm audit`, and Trivy filesystem scanning.
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module architecture and security invariants.
+- **Automation Sweeps & External Adapters (`/api/v1/jobs/*`, `/api/v1/integrations/*`):** Scheduled/manual sweeps (`sla_escalation_sweep`, `auto_premeeting_briefings`, `travel_disruption_poll`), pluggable Google/MS Graph Calendar, SMTP/Gmail Email, and HMAC-SHA256 signed Travel TMC webhooks.
+- **HITL Approvals, Immutable Audit & Telemetry (`/api/v1/approvals/*`, `/api/v1/audit/*`, `/api/v1/metrics`):** Centralized human review queue, SHA-256 hash-chained audit ledger, Redis-backed rate limiting with fallback, and Prometheus/OpenTelemetry instrumentation.
 
 ## Quickstart
 
@@ -66,6 +59,7 @@ docker compose up --build
 
 - Frontend UI: `http://localhost:3000`
 - Backend API & OpenAPI Docs: `http://localhost:8000/docs`
+- Prometheus Metrics: `http://localhost:8000/api/v1/metrics`
 
 ---
 

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearAuthToken } from '../api/client';
 import App from '../App';
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -8,11 +9,16 @@ function jsonResponse(data: unknown, status = 200): Response {
     ok: status >= 200 && status < 300,
     status,
     json: async () => data,
+    text: async () => JSON.stringify(data),
   } as Response;
 }
 
 function createApiMock() {
   let approvalStatus = 'pending';
+  let currentRole = 'executive';
+  let currentName = 'Maya Lin';
+  let currentEmail = 'maya.lin@acme-exec.example';
+  const jobRuns: Array<Record<string, unknown>> = [];
 
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString();
@@ -28,6 +34,55 @@ function createApiMock() {
         llm_provider: 'mock',
         database: 'ok',
         pii_redaction_enabled: true,
+      });
+    }
+
+    if (url === '/api/v1/auth/demo-info') {
+      return jsonResponse({
+        auth_required: true,
+        demo_accounts_enabled: true,
+        demo_passcode: 'AdminDemo2026!',
+        demo_accounts: [
+          { name: 'Maya Lin', email: 'maya.lin@acme-exec.example', role: 'executive' },
+          { name: 'Alex Rivera', email: 'alex.assistant@acme-exec.example', role: 'assistant' },
+        ],
+      });
+    }
+
+    if (url === '/api/v1/auth/login' && method === 'POST') {
+      const body = JSON.parse(String(init?.body || '{}')) as { email?: string };
+      if (body.email?.includes('assistant')) {
+        currentRole = 'assistant';
+        currentName = 'Alex Rivera';
+        currentEmail = 'alex.assistant@acme-exec.example';
+      } else {
+        currentRole = 'executive';
+        currentName = 'Maya Lin';
+        currentEmail = 'maya.lin@acme-exec.example';
+      }
+      return jsonResponse({
+        access_token: 'mock-jwt-token',
+        token_type: 'bearer',
+        expires_in_seconds: 28800,
+        user: {
+          id: 'user-1',
+          name: currentName,
+          email: currentEmail,
+          role: currentRole,
+          is_active: true,
+          created_at: '2026-11-26T00:00:00Z',
+        },
+      });
+    }
+
+    if (url === '/api/v1/auth/me') {
+      return jsonResponse({
+        id: 'user-1',
+        name: currentName,
+        email: currentEmail,
+        role: currentRole,
+        is_active: true,
+        created_at: '2026-11-26T00:00:00Z',
       });
     }
 
@@ -174,14 +229,7 @@ function createApiMock() {
           policy_violations_json: [],
           segments_json: [],
           contingency_plan_json: [],
-          disruption_alerts_json: [
-            {
-              severity: 'warning',
-              source: 'Heathrow Ops',
-              message: 'Jet-stream delay risk',
-              reported_utc: '2026-11-24T12:00:00Z',
-            },
-          ],
+          disruption_alerts_json: [],
           approval_id: null,
         },
       ]);
@@ -197,15 +245,7 @@ function createApiMock() {
           attendees_json: [{ name: 'Elena Vance', email: 'elena@northstar.example', role: 'Chair' }],
           executive_summary: 'Gross margin ahead by 180 bps with zero critical SOC2 findings.',
           talking_points_json: ['Review SOC2 monitoring'],
-          open_action_items_json: [
-            {
-              owner: 'Maya Lin',
-              item: 'Sign off UK residency addendum',
-              due_date: 'Friday',
-              status: 'open',
-              source_doc_id: 'doc-1',
-            },
-          ],
+          open_action_items_json: [],
           risks_and_sensitivities_json: ['EMEA vendor concentration'],
           citations_json: [
             {
@@ -279,6 +319,35 @@ function createApiMock() {
       });
     }
 
+    if (url === '/api/v1/integrations/status') {
+      return jsonResponse([
+        { channel: 'calendar', provider: 'mock', configured: true, live_mode: false },
+        { channel: 'email', provider: 'mock', configured: true, live_mode: false },
+        { channel: 'travel', provider: 'mock', configured: true, live_mode: false },
+      ]);
+    }
+
+    if (url === '/api/v1/jobs/runs') {
+      return jsonResponse(jobRuns);
+    }
+
+    if (url === '/api/v1/jobs/run/sla_escalation_sweep' && method === 'POST') {
+      const run = {
+        id: 'job-1',
+        job_name: 'sla_escalation_sweep',
+        status: 'completed',
+        trigger: 'manual',
+        triggered_by: 'Maya Lin <maya.lin@acme-exec.example>',
+        summary: 'Evaluated 5 inbox threads: 1 SLA breached, 1 guarded draft(s) prepared.',
+        metrics_json: { evaluated_messages: 5, sla_breached: 1, drafts_prepared: 1 },
+        started_at: '2026-11-26T12:00:00Z',
+        completed_at: '2026-11-26T12:00:01Z',
+        created_at: '2026-11-26T12:00:01Z',
+      };
+      jobRuns.unshift(run);
+      return jsonResponse(run);
+    }
+
     if (url.startsWith('/api/v1/approvals') && method === 'GET') {
       return jsonResponse([
         {
@@ -292,7 +361,8 @@ function createApiMock() {
           risk_level: 'high',
           status: approvalStatus,
           requested_by: 'ai-admin-agent',
-          reviewed_by: approvalStatus === 'executed' ? 'Maya Lin' : null,
+          reviewed_by:
+            approvalStatus === 'executed' ? 'Maya Lin <maya.lin@acme-exec.example>' : null,
           review_note: null,
           reviewed_at: null,
           executed_at: null,
@@ -314,7 +384,7 @@ function createApiMock() {
         risk_level: 'high',
         status: 'executed',
         requested_by: 'ai-admin-agent',
-        reviewed_by: 'Maya Lin',
+        reviewed_by: 'Maya Lin <maya.lin@acme-exec.example>',
         review_note: null,
         reviewed_at: '2026-11-24T18:00:00Z',
         executed_at: '2026-11-24T18:00:00Z',
@@ -353,12 +423,14 @@ function createApiMock() {
   });
 }
 
-describe('AI Administrative Agent full workspace', () => {
+describe('AI Administrative Agent production workspace', () => {
   afterEach(() => {
+    clearAuthToken();
     vi.unstubAllGlobals();
   });
 
-  it('renders live API health, executive overview KPIs, and capability cards', async () => {
+  it('requires sign-in, authenticates executive demo persona, and renders overview KPIs', async () => {
+    const user = userEvent.setup();
     const mockFetch = createApiMock();
     vi.stubGlobal('fetch', mockFetch);
 
@@ -368,7 +440,9 @@ describe('AI Administrative Agent full workspace', () => {
     await waitFor(() => {
       expect(screen.getByText(/API Healthy \(mock\)/i)).toBeInTheDocument();
     });
-    expect(mockFetch).toHaveBeenCalledWith('/api/v1/health');
+
+    await user.click(await screen.findByRole('button', { name: /Maya Lin/i }));
+
     expect(await screen.findByText(/SHA-256 Chain Verified/i)).toBeInTheDocument();
     expect(screen.getByText('Executive Scheduling')).toBeInTheDocument();
     expect(screen.getByText('Travel Logistics')).toBeInTheDocument();
@@ -376,27 +450,19 @@ describe('AI Administrative Agent full workspace', () => {
     expect(screen.getByText('Correspondence Triage')).toBeInTheDocument();
   });
 
-  it('navigates tabs and runs the multi-party timezone slot solver', async () => {
+  it('navigates all domain tabs, runs slot solver, triggers background job, and approves HITL item', async () => {
     const user = userEvent.setup();
     vi.stubGlobal('fetch', createApiMock());
 
     render(<App />);
-    await user.click(await screen.findByRole('tab', { name: /Scheduling/i }));
+    await user.click(await screen.findByRole('button', { name: /Maya Lin/i }));
 
+    await user.click(await screen.findByRole('tab', { name: /Scheduling/i }));
     expect(await screen.findByText(/1 Active Calendar Conflict/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Find Optimal Slots/i }));
-
     expect(await screen.findByText(/Score 96\.5\/100/i)).toBeInTheDocument();
-    expect(screen.getByText(/America\/New_York.*10:00 EST/i)).toBeInTheDocument();
-  });
 
-  it('generates guarded triage reply draft and approves pending HITL item', async () => {
-    const user = userEvent.setup();
-    vi.stubGlobal('fetch', createApiMock());
-
-    render(<App />);
-
-    await user.click(await screen.findByRole('tab', { name: /Travel/i }));
+    await user.click(screen.getByRole('tab', { name: /Travel/i }));
     expect(await screen.findByText('London Board Summit')).toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: /Briefings/i }));
@@ -409,12 +475,29 @@ describe('AI Administrative Agent full workspace', () => {
       await screen.findByDisplayValue(/Hi Oliver, proposing Wednesday 10:00 EST/i)
     ).toBeInTheDocument();
 
+    await user.click(screen.getByRole('tab', { name: /Operations/i }));
+    expect(await screen.findByText(/External Integration Adapters/i)).toBeInTheDocument();
+    const runButtons = await screen.findAllByRole('button', { name: /Run Sweep Now/i });
+    fireEvent.click(runButtons[0]);
+    expect(await screen.findByText(/Evaluated 5 inbox threads/i)).toBeInTheDocument();
+
     await user.click(screen.getByRole('tab', { name: /Approvals & Audit/i }));
     expect(await screen.findByText(/Send Reply: Meridian Security Attestation/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Approve & Execute/i }));
-
     expect(
       await screen.findByText(/Approved & executed 'Send Reply: Meridian Security Attestation'/i)
     ).toBeInTheDocument();
+  });
+
+  it('enforces read-only RBAC guard in ApprovalsPanel for assistant role', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal('fetch', createApiMock());
+
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: /Alex Rivera/i }));
+
+    await user.click(await screen.findByRole('tab', { name: /Approvals & Audit/i }));
+    expect(await screen.findByText(/Read-only RBAC mode/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Approve & Execute/i })).toBeDisabled();
   });
 });

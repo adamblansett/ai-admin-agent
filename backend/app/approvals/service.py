@@ -1,13 +1,16 @@
+from __future__ import annotations
+
 import hashlib
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.approvals.schemas import AuditChainVerificationRead
-from app.core.time_utils import utc_now
+from app.core.observability import MetricsRegistry
+from app.core.time_utils import ensure_utc, utc_now
 from app.db.models import (
     ApprovalRequest,
     AuditEvent,
@@ -16,6 +19,9 @@ from app.db.models import (
     MeetingBriefing,
     TravelItinerary,
 )
+
+if TYPE_CHECKING:
+    from app.integrations.registry import IntegrationRegistry
 
 _GENESIS_HASH = "0" * 64
 
@@ -176,8 +182,12 @@ async def create_approval_request(
     return approval
 
 
-async def _apply_approved_action(db: AsyncSession, approval: ApprovalRequest) -> dict[str, Any]:
-    """Execute the domain side effect authorized by an approved ApprovalRequest."""
+async def _apply_approved_action(
+    db: AsyncSession,
+    approval: ApprovalRequest,
+    integrations: IntegrationRegistry | None = None,
+) -> dict[str, Any]:
+    """Execute the domain side effect and external adapter call on approval."""
     action = approval.action_type
     target_id = approval.target_id
     payload = approval.payload_json or {}
@@ -189,9 +199,24 @@ async def _apply_approved_action(db: AsyncSession, approval: ApprovalRequest) ->
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Target calendar event {target_id} no longer exists.",
             )
+        dispatch_info: dict[str, Any] = {}
+        if integrations is not None:
+            cal_res = await integrations.calendar.send_invite(
+                event_id=event.id,
+                title=event.title,
+                start_utc=ensure_utc(event.start_utc),
+                end_utc=ensure_utc(event.end_utc),
+                attendees=event.attendees_json or [],
+                location=event.location,
+            )
+            dispatch_info = {
+                "provider": cal_res.provider,
+                "external_ref": cal_res.external_ref,
+                "dispatched_live": cal_res.dispatched_live,
+            }
         event.external_invite_sent = True
         event.status = "confirmed"
-        return {"calendar_event_id": event.id, "external_invite_sent": True}
+        return {"calendar_event_id": event.id, "external_invite_sent": True, **dispatch_info}
 
     if approval.domain == "travel" and action == "book_travel_itinerary":
         itinerary = await db.get(TravelItinerary, target_id)
@@ -200,8 +225,22 @@ async def _apply_approved_action(db: AsyncSession, approval: ApprovalRequest) ->
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Target travel itinerary {target_id} no longer exists.",
             )
+        booking_info: dict[str, Any] = {}
+        if integrations is not None:
+            book_res = await integrations.travel.book_itinerary(
+                itinerary_id=itinerary.id,
+                trip_title=itinerary.trip_title,
+                origin=itinerary.origin,
+                destination=itinerary.destination,
+                total_estimated_usd=itinerary.total_estimated_usd,
+            )
+            booking_info = {
+                "provider": book_res.provider,
+                "external_ref": book_res.external_ref,
+                "booked_live": book_res.booked_live,
+            }
         itinerary.status = "booked"
-        return {"itinerary_id": itinerary.id, "status": itinerary.status}
+        return {"itinerary_id": itinerary.id, "status": itinerary.status, **booking_info}
 
     if approval.domain == "briefings" and action == "share_briefing_dossier":
         briefing = await db.get(MeetingBriefing, target_id)
@@ -224,9 +263,23 @@ async def _apply_approved_action(db: AsyncSession, approval: ApprovalRequest) ->
             message.draft_subject = str(payload["draft_subject"])
         if "draft_reply" in payload and payload["draft_reply"]:
             message.draft_reply = str(payload["draft_reply"])
+
+        mail_info: dict[str, Any] = {}
+        if integrations is not None:
+            mail_res = await integrations.email.send_reply(
+                message_id=message.id,
+                recipient_email=message.sender_email,
+                subject=message.draft_subject or f"Re: {message.subject}",
+                body=message.draft_reply or "",
+            )
+            mail_info = {
+                "provider": mail_res.provider,
+                "external_ref": mail_res.external_ref,
+                "dispatched_live": mail_res.dispatched_live,
+            }
         message.triage_status = "sent"
         message.sla_breached = False
-        return {"message_id": message.id, "triage_status": message.triage_status}
+        return {"message_id": message.id, "triage_status": message.triage_status, **mail_info}
 
     return {"target_id": target_id, "action_type": action}
 
@@ -263,6 +316,8 @@ async def review_approval_request(
     reviewed_by: str,
     review_note: str = "",
     request_id: str | None = None,
+    integrations: IntegrationRegistry | None = None,
+    metrics: MetricsRegistry | None = None,
 ) -> ApprovalRequest:
     """Process an approval or rejection decision and emit hash-chained audit events."""
     approval = await db.get(ApprovalRequest, approval_id)
@@ -283,7 +338,7 @@ async def review_approval_request(
     approval.reviewed_at = now
 
     if decision == "approve":
-        execution_result = await _apply_approved_action(db, approval)
+        execution_result = await _apply_approved_action(db, approval, integrations=integrations)
         approval.status = "executed"
         approval.executed_at = now
 
@@ -325,6 +380,9 @@ async def review_approval_request(
                 "review_note": review_note,
             },
         )
+
+    if metrics is not None:
+        metrics.record_approval(approval.domain, decision)
 
     await db.commit()
     await db.refresh(approval)

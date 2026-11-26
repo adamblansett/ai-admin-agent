@@ -36,6 +36,24 @@ def test_production_security_validation_rejects_wildcard_cors() -> None:
         create_app(insecure)
 
 
+def test_production_security_validation_rejects_auth_disabled_and_default_webhook() -> None:
+    no_auth = Settings(
+        app_env="production",
+        auth_secret_key="a-very-strong-production-secret-key-at-least-32-bytes",
+        auth_required=False,
+    )
+    with pytest.raises(RuntimeError, match="AUTH_REQUIRED"):
+        create_app(no_auth)
+
+    bad_webhook = Settings(
+        app_env="production",
+        auth_secret_key="a-very-strong-production-secret-key-at-least-32-bytes",
+        travel_provider="webhook",
+    )
+    with pytest.raises(RuntimeError, match="TRAVEL_WEBHOOK_SECRET"):
+        create_app(bad_webhook)
+
+
 @pytest.mark.asyncio
 async def test_rate_limit_blocks_excess_requests_and_skips_health() -> None:
     limited = create_app(
@@ -43,6 +61,7 @@ async def test_rate_limit_blocks_excess_requests_and_skips_health() -> None:
             app_env="test",
             database_url="sqlite+aiosqlite:///:memory:",
             rate_limit_enabled=True,
+            redis_rate_limit_enabled=False,
             rate_limit_requests_per_minute=2,
             auto_seed_demo_data=False,
         )
@@ -50,14 +69,17 @@ async def test_rate_limit_blocks_excess_requests_and_skips_health() -> None:
     try:
         transport = ASGITransport(app=limited)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            assert (await client.get("/api/v1/overview")).status_code == 200
-            assert (await client.get("/api/v1/overview")).status_code == 200
-            blocked = await client.get("/api/v1/overview")
+            assert (await client.get("/api/v1/auth/demo-info")).status_code == 200
+            assert (await client.get("/api/v1/auth/demo-info")).status_code == 200
+            blocked = await client.get("/api/v1/auth/demo-info")
             assert blocked.status_code == 429
             assert "retry-after" in blocked.headers
 
-            # Health probes must remain exempt from rate limiting
+            # Health and metrics probes must remain exempt from rate limiting
             assert (await client.get("/api/v1/health/live")).status_code == 200
+            metrics_res = await client.get("/api/v1/metrics")
+            assert metrics_res.status_code == 200
+            assert "ai_admin_http_requests_total" in metrics_res.text
     finally:
         await limited.state.db.dispose()
 

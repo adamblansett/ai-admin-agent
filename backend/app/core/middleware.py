@@ -4,6 +4,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 
+from redis.asyncio import Redis
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import Settings
@@ -63,13 +64,15 @@ class SecurityHeadersMiddleware:
 
 
 class RateLimitMiddleware:
-    """Pure ASGI sliding-window per-client-IP rate limiter (skips health probes)."""
+    """Pure ASGI per-client-IP rate limiter using Redis with in-memory fallback."""
 
     def __init__(self, app: ASGIApp, settings: Settings) -> None:
         self.app = app
         self.settings = settings
-        self._window_seconds = 60.0
+        self._window_seconds = 60
         self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._redis_client: Redis | None = None
+        self._redis_backoff_until = 0.0
 
     def _client_key(self, scope: Scope) -> str:
         for key, value in scope.get("headers") or []:
@@ -82,27 +85,72 @@ class RateLimitMiddleware:
             return str(client[0])
         return "unknown"
 
+    def _get_redis(self) -> Redis | None:
+        if not self.settings.redis_rate_limit_enabled or not self.settings.redis_url.strip():
+            return None
+        if time.monotonic() < self._redis_backoff_until:
+            return None
+        if self._redis_client is None:
+            self._redis_client = Redis.from_url(
+                self.settings.redis_url,
+                socket_connect_timeout=0.35,
+                socket_timeout=0.35,
+                decode_responses=True,
+            )
+        return self._redis_client
+
+    async def _check_redis_limit(self, client_id: str, limit: int) -> tuple[bool, int] | None:
+        client = self._get_redis()
+        if client is None:
+            return None
+        window_bucket = int(time.time() // self._window_seconds)
+        key = f"{self.settings.app_slug}:ratelimit:{client_id}:{window_bucket}"
+        try:
+            count = int(await client.incr(key))
+            if count == 1:
+                await client.expire(key, self._window_seconds + 2)
+            if count > limit:
+                ttl = int(await client.ttl(key))
+                return True, max(1, ttl if ttl > 0 else self._window_seconds)
+            return False, 0
+        except Exception:
+            # Circuit-break Redis checks for 30s when Redis is offline in local dev/CI
+            self._redis_backoff_until = time.monotonic() + 30.0
+            return None
+
+    def _check_memory_limit(self, client_id: str, limit: int) -> tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - float(self._window_seconds)
+        bucket = self._hits[client_id]
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            retry_after = max(1, math.ceil(float(self._window_seconds) - (now - bucket[0])))
+            return True, retry_after
+        bucket.append(now)
+        return False, 0
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not self.settings.rate_limit_enabled:
             await self.app(scope, receive, send)
             return
 
         path = str(scope.get("path", ""))
-        health_prefix = f"{self.settings.api_v1_prefix.rstrip('/')}/health"
-        if path == health_prefix or path.startswith(f"{health_prefix}/"):
+        prefix = self.settings.api_v1_prefix.rstrip("/")
+        health_prefix = f"{prefix}/health"
+        metrics_path = f"{prefix}/metrics"
+        if path in (health_prefix, metrics_path) or path.startswith(f"{health_prefix}/"):
             await self.app(scope, receive, send)
             return
 
-        now = time.monotonic()
-        cutoff = now - self._window_seconds
         client_id = self._client_key(scope)
-        bucket = self._hits[client_id]
-        while bucket and bucket[0] <= cutoff:
-            bucket.popleft()
-
         limit = max(1, self.settings.rate_limit_requests_per_minute)
-        if len(bucket) >= limit:
-            retry_after = max(1, math.ceil(self._window_seconds - (now - bucket[0])))
+        redis_result = await self._check_redis_limit(client_id, limit)
+        blocked, retry_after = (
+            redis_result if redis_result is not None else self._check_memory_limit(client_id, limit)
+        )
+
+        if blocked:
             payload = json.dumps(
                 {
                     "detail": "Rate limit exceeded. Please retry after the cooldown window.",
@@ -118,5 +166,4 @@ class RateLimitMiddleware:
             await send({"type": "http.response.body", "body": payload})
             return
 
-        bucket.append(now)
         await self.app(scope, receive, send)
