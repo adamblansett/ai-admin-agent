@@ -1,110 +1,20 @@
-import re
-import threading
 import time
-from collections import defaultdict
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import PlainTextResponse
 from opentelemetry import trace
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import Settings
-
-_UUID_SEGMENT = re.compile(
-    r"/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?=/|$)"
+from app.core.telemetry import (
+    TelemetryRegistry,
+    collect_live_metrics_text,
+    normalize_metric_path,
 )
+from app.db.session import get_db_session
 
-
-def _normalize_path(path: str) -> str:
-    return _UUID_SEGMENT.sub("/{id}", path)
-
-
-class MetricsRegistry:
-    """In-process Prometheus-compatible telemetry registry."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._http_requests: dict[tuple[str, str, int], int] = defaultdict(int)
-        self._http_duration_sum: dict[tuple[str, str], float] = defaultdict(float)
-        self._http_duration_count: dict[tuple[str, str], int] = defaultdict(int)
-        self._llm_requests: dict[tuple[str, str], int] = defaultdict(int)
-        self._approval_decisions: dict[tuple[str, str], int] = defaultdict(int)
-
-    def record_http(
-        self, method: str, path: str, status_code: int, duration_seconds: float
-    ) -> None:
-        norm = _normalize_path(path)
-        with self._lock:
-            self._http_requests[(method, norm, status_code)] += 1
-            self._http_duration_sum[(method, norm)] += max(0.0, duration_seconds)
-            self._http_duration_count[(method, norm)] += 1
-
-    def record_llm(self, provider: str, status: str) -> None:
-        with self._lock:
-            self._llm_requests[(provider, status)] += 1
-
-    def record_approval(self, domain: str, decision: str) -> None:
-        with self._lock:
-            self._approval_decisions[(domain, decision)] += 1
-
-    def render_prometheus_text(self) -> str:
-        """Render counters and latency sums in Prometheus exposition format."""
-        lines: list[str] = [
-            "# HELP ai_admin_http_requests_total Total HTTP requests processed.",
-            "# TYPE ai_admin_http_requests_total counter",
-        ]
-        with self._lock:
-            for (method, path, status_code), count in sorted(self._http_requests.items()):
-                lines.append(
-                    f'ai_admin_http_requests_total{{method="{method}",path="{path}",'
-                    f'status="{status_code}"}} {count}'
-                )
-            lines.extend(
-                [
-                    "# HELP ai_admin_http_request_duration_seconds_sum Cumulative HTTP latency.",
-                    "# TYPE ai_admin_http_request_duration_seconds_sum counter",
-                ]
-            )
-            for (method, path), total_dur in sorted(self._http_duration_sum.items()):
-                lines.append(
-                    f'ai_admin_http_request_duration_seconds_sum{{method="{method}",'
-                    f'path="{path}"}} {total_dur:.6f}'
-                )
-            lines.extend(
-                [
-                    "# HELP ai_admin_http_request_duration_seconds_count HTTP timed request count.",
-                    "# TYPE ai_admin_http_request_duration_seconds_count counter",
-                ]
-            )
-            for (method, path), count in sorted(self._http_duration_count.items()):
-                lines.append(
-                    f'ai_admin_http_request_duration_seconds_count{{method="{method}",'
-                    f'path="{path}"}} {count}'
-                )
-            lines.extend(
-                [
-                    "# HELP ai_admin_llm_requests_total LLM provider invocations by outcome.",
-                    "# TYPE ai_admin_llm_requests_total counter",
-                ]
-            )
-            for (provider, status), count in sorted(self._llm_requests.items()):
-                lines.append(
-                    f'ai_admin_llm_requests_total{{provider="{provider}",'
-                    f'status="{status}"}} {count}'
-                )
-            lines.extend(
-                [
-                    "# HELP ai_admin_approval_decisions_total HITL review decisions by domain.",
-                    "# TYPE ai_admin_approval_decisions_total counter",
-                ]
-            )
-            for (domain, decision), count in sorted(self._approval_decisions.items()):
-                lines.append(
-                    f'ai_admin_approval_decisions_total{{domain="{domain}",'
-                    f'decision="{decision}"}} {count}'
-                )
-
-        return "\n".join(lines) + "\n"
+MetricsRegistry = TelemetryRegistry
 
 
 class ObservabilityMiddleware:
@@ -133,9 +43,10 @@ class ObservabilityMiddleware:
             await send(message)
 
         if self.settings.otel_enabled:
-            with self._tracer.start_as_current_span(f"{method} {_normalize_path(path)}") as span:
+            norm_path = normalize_metric_path(path)
+            with self._tracer.start_as_current_span(f"{method} {norm_path}") as span:
                 span.set_attribute("http.method", method)
-                span.set_attribute("http.route", _normalize_path(path))
+                span.set_attribute("http.route", norm_path)
                 try:
                     await self.app(scope, receive, send_wrapper)
                 finally:
@@ -154,10 +65,14 @@ metrics_router = APIRouter(tags=["observability"])
 
 
 @metrics_router.get("/metrics", response_class=PlainTextResponse)
-async def get_prometheus_metrics(request: Request) -> PlainTextResponse:
-    """Expose Prometheus-formatted operational metrics."""
+async def get_prometheus_metrics(
+    request: Request,
+    db: AsyncSession = Depends(get_db_session),
+) -> PlainTextResponse:
+    """Expose Prometheus-formatted operational metrics under /api/v1/metrics."""
     registry: MetricsRegistry = request.app.state.metrics
+    body = await collect_live_metrics_text(registry, db)
     return PlainTextResponse(
-        content=registry.render_prometheus_text(),
-        media_type="text/plain; version=0.0.4",
+        content=body,
+        media_type="text/plain; version=0.0.4; charset=utf-8",
     )

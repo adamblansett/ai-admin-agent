@@ -2,7 +2,7 @@
 
 > Open-source, self-hosted AI administrative agent platform for executive scheduling, travel logistics, meeting briefing preparation, and correspondence triage.
 
-**Roadmap Stage:** Phase 2 — Administrative, Quality & Specialized Additions · **Status:** Production-Ready Release Candidate
+**Version:** `v1.1.0` · **Roadmap Stage:** Phase 2/3 — Production Hardening · **Status:** Production-Ready Release
 
 ## Core Capabilities
 
@@ -11,8 +11,8 @@
 - **Travel Logistics (`/api/v1/travel/*`):** Corporate policy compliance checks, airfare quote comparator with savings calculations, live disruption alerts + AI contingency plans, and HITL booking approval.
 - **Meeting Briefings (`/api/v1/briefings/*`):** Hybrid vector + lexical context retrieval (`pgvector`-ready), pre-meeting dossiers with source citations, extracted open action items, and risk callouts.
 - **Correspondence Triage (`/api/v1/triage/*`):** Automated priority/category classification (`P0`–`P3`), dynamic SLA breach alerts, and guarded AI draft replies that never send without human approval.
-- **Automation Sweeps & External Adapters (`/api/v1/jobs/*`, `/api/v1/integrations/*`):** Scheduled/manual sweeps (`sla_escalation_sweep`, `auto_premeeting_briefings`, `travel_disruption_poll`), pluggable Google/MS Graph Calendar, SMTP/Gmail Email, and HMAC-SHA256 signed Travel TMC webhooks.
-- **HITL Approvals, Immutable Audit & Telemetry (`/api/v1/approvals/*`, `/api/v1/audit/*`, `/api/v1/metrics`):** Centralized human review queue, SHA-256 hash-chained audit ledger, Redis-backed rate limiting with fallback, and Prometheus/OpenTelemetry instrumentation.
+- **Celery Beat Scheduled Workers & External Adapters (`/api/v1/workers/*`, `/api/v1/jobs/*`, `/api/v1/integrations/*`):** Celery Beat periodic tasks (`sla_correspondence_breach_sweep`, `executive_briefing_dossier_check`, `travel_disruption_alert_check`, `audit_chain_integrity_check`) with offline `task_always_eager` / inline fallback, manual trigger APIs, and pluggable Google/MS Graph Calendar, SMTP/Gmail Email, and HMAC-SHA256 signed Travel TMC webhooks.
+- **HITL Approvals, Immutable Audit & Prometheus Telemetry (`/api/v1/approvals/*`, `/api/v1/audit/*`, `/metrics`, `/api/v1/metrics`):** Centralized human review queue, SHA-256 hash-chained audit ledger, Redis-backed rate limiting with fallback, and Prometheus exposition metrics covering HTTP latency/counts, HITL approvals, worker runs, and audit-chain integrity.
 
 ## Quickstart
 
@@ -35,7 +35,7 @@ mypy app
 pytest -v
 ```
 
-### Frontend (Local Dev & Tests)
+### Frontend (Local Dev, Unit & Playwright E2E Tests)
 
 ```bash
 cd frontend
@@ -43,12 +43,13 @@ npm ci
 npm run dev
 ```
 
-Verify typecheck, unit tests, and production bundle:
+Verify typecheck, unit tests, production bundle, and Playwright E2E suite:
 
 ```bash
 npx tsc --noEmit
 npm run test
 npm run build
+npm run test:e2e
 ```
 
 ### Docker Compose
@@ -57,9 +58,11 @@ npm run build
 docker compose up --build
 ```
 
+Services include `postgres` (`pgvector`), `redis`, `api`, `celery-worker`, `celery-beat`, `frontend`, and optional `ollama` (`--profile ollama`).
+
 - Frontend UI: `http://localhost:3000`
 - Backend API & OpenAPI Docs: `http://localhost:8000/docs`
-- Prometheus Metrics: `http://localhost:8000/api/v1/metrics`
+- Prometheus Metrics: `http://localhost:8000/metrics` (and `/api/v1/metrics`)
 
 ---
 
