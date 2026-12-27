@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     auto_seed_demo_data: bool = True
 
     task_execution_mode: Literal["inline", "celery"] = "inline"
+    celery_broker_url: str = ""
+    celery_result_backend: str = ""
+    celery_task_always_eager: bool = True
     background_scheduler_enabled: bool = False
     background_poll_interval_seconds: int = 300
     otel_enabled: bool = False

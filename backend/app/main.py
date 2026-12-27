@@ -10,6 +10,7 @@ from app.core.config import Settings, get_settings, validate_production_security
 from app.core.logging import configure_logging
 from app.core.middleware import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.core.observability import MetricsRegistry, ObservabilityMiddleware
+from app.core.telemetry import telemetry_router
 from app.db.session import DatabaseManager
 from app.integrations.registry import IntegrationRegistry
 from app.jobs.scheduler import BackgroundJobScheduler
@@ -47,7 +48,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     application = FastAPI(
         title=cfg.app_name,
-        version="0.1.0",
+        version="1.1.0",
         description=(
             "Open-source, self-hosted AI administrative agent platform for executive "
             "scheduling, travel logistics, meeting briefing preparation, and "
@@ -74,6 +75,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     application.add_middleware(RateLimitMiddleware, settings=cfg)
     application.add_middleware(ObservabilityMiddleware, settings=cfg, registry=metrics)
     application.add_middleware(SecurityHeadersMiddleware, settings=cfg)
+    application.include_router(telemetry_router)
     application.include_router(api_v1_router, prefix=cfg.api_v1_prefix)
     return application
 

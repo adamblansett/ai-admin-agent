@@ -139,7 +139,9 @@ class RateLimitMiddleware:
         prefix = self.settings.api_v1_prefix.rstrip("/")
         health_prefix = f"{prefix}/health"
         metrics_path = f"{prefix}/metrics"
-        if path in (health_prefix, metrics_path) or path.startswith(f"{health_prefix}/"):
+        if path in (health_prefix, metrics_path, "/metrics") or path.startswith(
+            f"{health_prefix}/"
+        ):
             await self.app(scope, receive, send)
             return
 
